@@ -20,8 +20,9 @@ Create a `config.json` file:
 }
 ```
 
-- `api_key` (required): Augment API key.
+- `api_key` (required unless using Nango): Augment API key.
 - `start_date` (required): Start date for incremental sync.
+- `nango_secret_key` and `nango_connection_id` (optional): read the API key from a Nango connection instead of `api_key`. `nango_provider_config_key` defaults to `augment-code`.
 
 ## Usage
 
