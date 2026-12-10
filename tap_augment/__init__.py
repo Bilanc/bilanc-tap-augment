@@ -8,6 +8,8 @@ import requests
 import singer
 from singer import bookmarks, metadata, metrics
 
+from tap_augment import nango
+
 session = requests.Session()
 logger = singer.get_logger()
 
@@ -47,6 +49,9 @@ class BadCredentialsException(AugmentException):
 @singer.utils.handle_top_exception(logger)
 def main() -> None:
     args = singer.utils.parse_args(REQUIRED_CONFIG_KEYS)
+
+    if nango.uses_nango(args.config):
+        args.config["api_key"] = nango.nango_api_key(args.config)
 
     if args.discover:
         do_discover(args.config)
