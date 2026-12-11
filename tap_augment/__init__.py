@@ -1,6 +1,7 @@
 import collections
 import json
 import os
+import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
@@ -21,6 +22,8 @@ REQUEST_TIMEOUT_SECONDS: int = 60
 USER_ACTIVITY_PAGE_SIZE: int = 100
 CREDIT_USAGE_PAGE_SIZE: int = 500
 AUGMENT_ANALYTICS_READY_HOUR_UTC: int = 3
+MAX_REQUEST_ATTEMPTS: int = 6
+MAX_RETRY_WAIT_SECONDS: int = 120
 
 REQUIRED_CONFIG_KEYS: List[str] = ["start_date"]
 KEY_PROPERTIES: Dict[str, List[str]] = {
@@ -531,18 +534,43 @@ def _request_analytics_page(
     headers: Dict[str, str] = {"Authorization": f"Bearer {api_key}"}
     url: str = f"{BASE_URL}{endpoint_path}"
 
-    # Single request per page, fail fast on non-2xx.
-    with metrics.http_request_timer(stream_name) as timer:
-        response: requests.Response = session.get(
-            url=url,
-            headers=headers,
-            params=params,
-            timeout=REQUEST_TIMEOUT_SECONDS,
+    # Retry rate limits and server errors; other non-2xx responses fail fast.
+    for attempt in range(1, MAX_REQUEST_ATTEMPTS + 1):
+        with metrics.http_request_timer(stream_name) as timer:
+            response: requests.Response = session.get(
+                url=url,
+                headers=headers,
+                params=params,
+                timeout=REQUEST_TIMEOUT_SECONDS,
+            )
+            timer.tags[metrics.Tag.http_status_code] = response.status_code
+
+        retryable: bool = response.status_code == 429 or response.status_code >= 500
+        if not retryable or attempt == MAX_REQUEST_ATTEMPTS:
+            break
+
+        wait_seconds: float = _retry_wait_seconds(response, attempt)
+        logger.warning(
+            "Augment returned %s for %s (attempt %s/%s), retrying in %ss",
+            response.status_code,
+            stream_name,
+            attempt,
+            MAX_REQUEST_ATTEMPTS,
+            wait_seconds,
         )
-        timer.tags[metrics.Tag.http_status_code] = response.status_code
+        time.sleep(wait_seconds)
 
     response.raise_for_status()
     return response.json()
+
+
+def _retry_wait_seconds(response: requests.Response, attempt: int) -> float:
+    # Honour Retry-After when it is a number of seconds, else back off exponentially.
+    try:
+        wait_seconds: float = float(response.headers.get("Retry-After", ""))
+    except (TypeError, ValueError):
+        wait_seconds = 2**attempt
+    return max(0.0, min(wait_seconds, MAX_RETRY_WAIT_SECONDS))
 
 
 def load_schemas() -> Dict[str, Dict[str, Any]]:
